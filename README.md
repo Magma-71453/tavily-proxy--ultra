@@ -172,7 +172,7 @@ curl -X DELETE https://your-worker.workers.dev/api/keys \
 1. When a tool is called, `KV.list()` retrieves all stored API keys
 2. A random key with remaining credit is selected
 3. The request is proxied to `api.tavily.com` using that key
-4. A 401/403 from Tavily invalidates that key and the call is retried on the next one
+4. Failures are classified so the pool heals itself: `401/403` invalidates the key (`-1000`), `432/433` (plan usage limit reached) parks it at `0`, `429` leaves its balance alone — all three retry on the next key, and the call only fails once every key has been tried
 5. After the call, the credit cost is deducted locally in KV. When the response carries `usage.credits` (i.e. the caller passed `include_usage: true`) that exact value is used; otherwise the cost is estimated from the response size using Tavily's published pricing:
 
    | Endpoint | Credits |
@@ -185,7 +185,7 @@ curl -X DELETE https://your-worker.workers.dev/api/keys \
    | research | dynamic: the request minimum is charged up front (4 for `mini`, 15 for `pro`/`auto`) |
 
 6. When a key is added via `/api/keys`, its real remaining credit is fetched from Tavily's `/usage` endpoint
-7. Every day at 00:00 Asia/Shanghai, all keys are refreshed from `/usage`, which also corrects any estimate drift; failed refreshes keep their cached values
+7. Every 6 hours, all keys are refreshed from `/usage`, which also corrects any estimate drift and restores a parked (`0`) key once its plan resets; failed refreshes keep their cached values
 
 ## License
 

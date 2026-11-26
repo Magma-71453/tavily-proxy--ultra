@@ -12,9 +12,10 @@ binding = "KV"
 id = "0bf128f7942c4b8ca4b4c8f8c898ae08" # namespace created by the Cloudflare deploy flow
 preview_id = "local-dev-kv"
 
-# Cloudflare cron expressions use UTC. 16:00 UTC is 00:00 Asia/Shanghai.
+# Cloudflare cron expressions use UTC. Refreshing every 6 hours keeps the KV
+# credit cache close to Tavily's /usage, so an exhausted key is skipped sooner.
 [triggers]
-crons = ["0 16 * * *"]
+crons = ["0 */6 * * *"]
 
 [observability]
 [observability.logs]

@@ -96,11 +96,21 @@ function researchCost(model: string | undefined): number {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
-// Helper: call a Tavily endpoint with automatic key fallback on auth errors.
-// If the selected key returns a 401/403, invalidate it and retry with the next
-// key. Repeats until success or no keys remain.
+// Helper: call a Tavily endpoint with automatic key fallback.
+//
+// Every upstream failure is classified so the pool heals itself without manual
+// cleanup:
+//   401 / 403  the key itself is dead        -> invalidate (-1000), retry
+//   432 / 433  the key's plan is out of credits -> park it at 0, retry
+//   429        rate limited on this key      -> keep its balance, retry
+// Anything else is returned to the caller unchanged.
 // ---------------------------------------------------------------------------
 type KeyedCall<T> = { ok: true; data: T } | { ok: false; result: ToolResult };
+
+function tavilyStatus(message: string): number | null {
+  const matched = message.match(/Tavily API error (\d{3})/);
+  return matched ? Number(matched[1]) : null;
+}
 
 async function callWithKey<T>(
   kv: KVNamespace,
@@ -109,14 +119,18 @@ async function callWithKey<T>(
   charge: (result: T) => number
 ): Promise<KeyedCall<T>> {
   const triedKeys = new Set<string>();
+  let lastError: string | null = null;
 
   while (true) {
     const apiKey = await pickBestKey(kv);
     if (!apiKey || triedKeys.has(apiKey)) {
+      const text = lastError
+        ? `Error: every key in the pool failed. Last error: ${lastError}`
+        : "Error: No available API keys in the pool. Please add keys first.";
       return {
         ok: false,
         result: {
-          content: [{ type: "text", text: "Error: No available API keys in the pool. Please add keys first." }],
+          content: [{ type: "text", text }],
           isError: true,
         },
       };
@@ -139,12 +153,32 @@ async function callWithKey<T>(
       return { ok: true, data };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      // Invalidate key and retry on auth errors
-      if (/Tavily API error (401|403)/.test(message)) {
-        console.error(`[MCP] ${toolName} key ${apiKey.substring(0, 13)}... got auth error, invalidating and retrying`);
+      const status = tavilyStatus(message);
+      const shortKey = `${apiKey.substring(0, 13)}...`;
+
+      if (status === 401 || status === 403) {
+        console.error(`[MCP] ${toolName} key ${shortKey} rejected with ${status}, invalidating and retrying`);
         await invalidateKey(kv, apiKey);
+        lastError = message;
         continue;
       }
+
+      if (status === 432 || status === 433) {
+        // The plan behind this key is out of credits. Park it at 0 so the pool
+        // stops picking it; the scheduled /usage sync restores the real balance
+        // once the plan resets or is upgraded.
+        console.error(`[MCP] ${toolName} key ${shortKey} hit its plan usage limit (${status}), parking it at 0 and retrying`);
+        await kv.put(apiKey, "0");
+        lastError = message;
+        continue;
+      }
+
+      if (status === 429) {
+        console.error(`[MCP] ${toolName} key ${shortKey} was rate limited, retrying with another key`);
+        lastError = message;
+        continue;
+      }
+
       return {
         ok: false,
         result: {
