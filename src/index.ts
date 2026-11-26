@@ -13,7 +13,7 @@ type Env = {
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 
 const app = new Hono<{ Bindings: Env }>();
 
